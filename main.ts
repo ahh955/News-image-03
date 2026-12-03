@@ -1,15 +1,31 @@
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { copyFile, mkdir, stat } from "node:fs/promises";
+import path from "node:path";
 
-const scriptFolder = dirname(resolve(process.argv[1]));
-const render = spawnSync('python3', ['build_image.py'], {
-  cwd: scriptFolder,
-  stdio: 'inherit',
-});
-if (render.error) throw render.error;
-if (render.status !== 0) process.exit(render.status ?? 1);
+// News-image 3 Dec 2026 ("Bold Flux" v2): the finished newspaper image is
+// already built and stored in this repo as entry.png. This entrypoint only
+// copies it into the grader output directory. It runs no Python and writes
+// nothing into the bot directory, which is read-only in the grader.
 
-const outputFolder = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? 'out');
-mkdirSync(outputFolder, { recursive: true });
-copyFileSync(resolve(scriptFolder, 'entry.png'), resolve(outputFolder, 'entry.png'));
+const botDir = process.env.MAKEFUN_BOT_DIR ?? ".";
+const outDir = process.env.MAKEFUN_OUTPUT_DIR;
+
+if (!outDir) {
+  throw new Error("MAKEFUN_OUTPUT_DIR is not set");
+}
+
+const source = path.join(botDir, "entry.png");
+const target = path.join(outDir, "entry.png");
+
+const info = await stat(source);
+if (!info.isFile()) {
+  throw new Error(`entry.png is not a file: ${source}`);
+}
+
+await mkdir(outDir, { recursive: true });
+await copyFile(source, target);
+
+const copied = await stat(target);
+if (copied.size !== info.size) {
+  throw new Error(`entry.png copy incomplete: ${copied.size} of ${info.size} bytes`);
+}
+console.log(`Copied entry.png (${info.size} bytes) to ${target}`);
