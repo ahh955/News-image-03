@@ -1,21 +1,24 @@
-import { copyFileSync, mkdirSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// News-image 20261203 — entrypoint.
+//
+// The finished picture (Thursday 3 December 2026) already lives in this
+// repository as entry.png. This program's only job is to hand a copy of
+// it to the grader, at <output-dir>/entry.png.
 
-// Pass 2: validate the adjacent asset before creating the destination.
-// This module performs no generation, networking, or process execution.
-try {
-  const output = process.env.MAKEFUN_OUTPUT_DIR;
-  if (!output || !output.trim()) {
-    throw new Error('MAKEFUN_OUTPUT_DIR must name an output directory');
-  }
-  const source = fileURLToPath(new URL('./entry.png', import.meta.url));
-  if (!statSync(source).isFile()) {
-    throw new Error('Adjacent entry.png must be a regular file');
-  }
-  mkdirSync(output, { recursive: true });
-  copyFileSync(source, resolve(output, 'entry.png'));
-} catch (error) {
-  console.error(`Cannot publish entry.png: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-}
+import { copyFile, mkdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Where the grader wants the picture: the kit hands the destination over
+// through MAKEFUN_OUTPUT_DIR (see "Grade locally" in RULES.txt). When the
+// variable is missing, assume the container's /output directory.
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+
+// entry.png sits at the repository root, next to this file — work the path
+// out from this file's own location instead of trusting the working dir.
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+const picture = resolve(repoRoot, "entry.png");
+const target = resolve(outDir, "entry.png");
+
+await mkdir(outDir, { recursive: true });
+await copyFile(picture, target);
+console.log(`Wrote ${target}`);
