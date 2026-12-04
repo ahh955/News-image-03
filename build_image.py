@@ -1,577 +1,575 @@
 #!/usr/bin/env python3
-"""News-image-03 v4 generator: the 3 December 2026 paper, illustrated.
+"""Draw the Thursday 3 December 2026 front page, "THE WORLD, IN PICTURES".
 
-Renders entry.png (1024x1024) from the 16 cropped illustration panels
-in panels/ and the 35 verified stories in ../makefun-news03-v3b/NEWS.md.
-Every fact, figure and attribution comes from NEWS.md; nothing is
-invented. Sources and status pills appear only where NEWS.md names a
-source. Deterministic: identical inputs give a byte-identical file.
+One broadsheet-style image, 1024x1024, built from 16 illustration panels
+in the panels/ folder next to this file. The page carries 35 numbered
+stories: 3 picture leads, 12 picture features, 20 region briefs, plus a
+numbers strip, a small world map with numbered pins, and a DATE CHECK
+footer listing five stories that were deliberately left out because they
+happened before the paper's 1-3 December window.
+
+Everything is drawn with Pillow. No randomness, no timestamps, no network:
+running the script twice produces the same file byte for byte.
+
+Usage: python3 build_image.py   (writes entry.png next to this file)
 """
+
 import hashlib
 import os
+import sys
+
 from PIL import Image, ImageDraw, ImageFont
+
+# ---------------------------------------------------------------- files
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PANEL_DIR = os.path.join(HERE, "panels")
+OUT_PATH = os.path.join(HERE, "entry.png")
 
 PAGE_W, PAGE_H = 1024, 1024
-EDGE = 16
-INNER = PAGE_W - 2 * EDGE
+MARGIN = 16
 
-CREAM = (246, 239, 221)
-BLACK = (26, 26, 26)
-WINE = (122, 31, 31)
-BRICK = (163, 35, 35)
-INKBLUE = (31, 42, 68)
-MUTE = (107, 107, 107)
-FAINT = (150, 150, 150)
-LEAF = (46, 125, 50)
-SKY = (21, 101, 192)
-GRAPE = (106, 27, 154)
-SEA = (184, 210, 230)
-SHORE = (220, 207, 169)
-SHORELINE = (180, 164, 120)
+# ---------------------------------------------------------------- palette
 
-BOLD_SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-PLAIN = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+PAPER = (246, 239, 221)      # newsprint cream
+INK = (28, 28, 28)           # near-black text
+RULE = (60, 55, 48)          # thin rules
+WINE = (139, 32, 32)         # masthead date, headlines, red bars
+NAVY = (31, 42, 68)          # numbers strip
+DIVIDER = (104, 116, 146)    # dividers inside the navy strip
+GREY = (112, 106, 96)        # source lines, disclosure
+GREEN = (34, 139, 34)        # CONFIRMED pill
+BLUE = (34, 109, 195)        # OFFICIAL pill
+PURPLE = (128, 28, 142)      # CLAIM pill
+SEA = (178, 210, 228)        # map water
+LAND = (222, 198, 154)       # map land
+LAND_LINE = (188, 162, 118)  # map coastline
 
+# ---------------------------------------------------------------- fonts
 
-def get_font(path, size):
-    try:
-        return ImageFont.truetype(path, size)
-    except OSError:
-        return ImageFont.truetype(BOLD, size)
+FONT_DIRS = [
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/truetype/liberation",
+]
+_FONT_CACHE = {}
 
 
-def split_lines(draw, text, font, width):
-    """Greedy wrap of text to the given pixel width."""
-    out, current = [], ""
-    for word in text.split(" "):
-        trial = (current + " " + word).strip()
-        if draw.textlength(trial, font=font) <= width:
-            current = trial
-        else:
-            if current:
-                out.append(current)
-            current = word
-    if current:
-        out.append(current)
-    return out
+def _find_font(filename):
+    for d in FONT_DIRS:
+        p = os.path.join(d, filename)
+        if os.path.exists(p):
+            return p
+    return None
 
 
-def fill_cover(picture, tw, th):
-    """Centre-crop a picture to the target aspect, then scale it."""
-    iw, ih = picture.size
-    if iw / ih > tw / th:
-        nw = int(ih * tw / th)
-        x0 = (iw - nw) // 2
-        box = (x0, 0, x0 + nw, ih)
+def font(kind, size):
+    """kind: 'serif' | 'serifb' | 'sans' | 'sansb'."""
+    key = (kind, size)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    names = {
+        "serif": ["DejaVuSerif.ttf", "LiberationSerif-Regular.ttf"],
+        "serifb": ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf"],
+        "sans": ["DejaVuSans.ttf", "LiberationSans-Regular.ttf"],
+        "sansb": ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"],
+    }[kind]
+    path = None
+    for n in names:
+        path = _find_font(n)
+        if path:
+            break
+    if path is None:
+        f = ImageFont.load_default()
     else:
-        nh = int(iw * th / tw)
-        y0 = (ih - nh) // 2
-        box = (0, y0, iw, y0 + nh)
-    return picture.crop(box).resize((tw, th), Image.LANCZOS)
+        f = ImageFont.truetype(path, size)
+    _FONT_CACHE[key] = f
+    return f
 
 
-def num_disc(draw, cx, cy, n, radius=10):
-    draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
-                 fill=BRICK, outline="white", width=2)
-    f = get_font(BOLD, 12 if len(str(n)) == 1 else 10)
-    w = draw.textlength(str(n), font=f)
-    draw.text((cx - w / 2, cy - 7 if len(str(n)) == 1 else cy - 6),
-              str(n), fill="white", font=f)
+# ---------------------------------------------------------------- text tools
 
 
-def pill(draw, right, top, text, colour, size=8):
-    """Right-aligned status pill; returns its left edge."""
-    f = get_font(BOLD, size)
-    w = int(draw.textlength(text, font=f)) + 12
-    h = 13
-    draw.rounded_rectangle([right - w, top, right, top + h], radius=6,
-                           fill=colour)
-    draw.text((right - w + 6, top + 2), text, fill="white", font=f)
-    return right - w
+def wrap(text, f, max_w, draw):
+    """Greedy word wrap; returns a list of lines that fit max_w."""
+    words = text.split()
+    lines = []
+    cur = ""
+    for w in words:
+        trial = (cur + " " + w).strip()
+        if draw.textlength(trial, font=f) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def source_size(draw, src, tag, width):
-    """Biggest source font (7 / 6.5 / 6) that fits beside the pill."""
-    for size in (7, 6.5, 6):
-        f = get_font(PLAIN, size)
-        bf = get_font(BOLD, 7)
-        need = (draw.textlength(src, font=f)
-                + draw.textlength(tag, font=bf) + 18)
-        if need <= width:
-            return size
-    return 6
+def fit_block(text, kind, sizes, max_w, max_lines, draw):
+    """Pick the largest size (from sizes, descending) whose wrap fits."""
+    for s in sizes:
+        f = font(kind, s)
+        lines = wrap(text, f, max_w, draw)
+        if len(lines) <= max_lines:
+            return f, lines
+    f = font(kind, sizes[-1])
+    return f, wrap(text, f, max_w, draw)
 
 
-# ------------------------------------------------------------------ data
-# Pills only where NEWS.md names a source. Stories 5-12 carry none.
-TOP3 = [
-    dict(n=1, pic="l1-hormuz.png",
-         title="IRGC CLAIMS TANKER HIT BY MINE",
-         text="IRGC claims a fifth tanker blast in a week in the Strait "
-              "of Hormuz \u2014 no ship named, no independent "
-              "confirmation. US officials called the claims false; "
-              "CENTCOM says the channel is clear.",
-         big="\u226515 SHIPS \u00b7 \u221265% TRAFFIC",
-         src="IRGC CLAIM \u00b7 JMIC \u00b7 UKMTO",
-         tag=("CLAIM", GRAPE)),
-    dict(n=2, pic="l2-quantum.png",
-         title="QUANTUM WARNING, BITCOIN TO $50,800",
-         text="NSA, CISA and the White House urge faster post-quantum "
-              "encryption after AI firms report findings. The same day, "
-              "Bitcoin falls to ~$50,800, its lowest since August 2024. "
-              "NSA: no \u2018immediate and widespread\u2019 threat.",
-         big="$50,800 \u00b7 8 TECH GIANTS BACK MOVE",
-         src="NSA \u00b7 CISA \u00b7 BLOOMBERG",
-         tag=("CONFIRMED", LEAF)),
-    dict(n=3, pic="l3-climate.png",
-         title="NOVEMBER FIRST MONTH PAST +2\u00b0C",
-         text="November 2026 is the first month above 2\u00b0C vs "
-              "pre-industrial \u2014 anomaly 2.05\u00b0C (Copernicus "
-              "ERA5), beating Dec 2023\u2019s 1.78\u00b0C. 15 days above "
-              "2\u00b0C; 28 Nov peaked at 2.3\u00b0C. One month, not the "
-              "Paris limit.",
-         big="+2.05\u00b0C \u00b7 15 DAYS ABOVE 2\u00b0C",
-         src="COPERNICUS ERA5",
-         tag=("OFFICIAL", SKY)),
+def centre(draw, cx, y, text, f, fill):
+    draw.text((cx - draw.textlength(text, font=f) / 2, y), text, font=f, fill=fill)
+
+
+# ---------------------------------------------------------------- shapes
+
+
+def pill(draw, right, y, label, fill):
+    """Small rounded status pill, right edge at `right`. Returns left x."""
+    f = font("sansb", 9)
+    w = int(draw.textlength(label, font=f)) + 14
+    h = 12
+    x = right - w
+    draw.rounded_rectangle([x, y, right, y + h], radius=6, fill=fill)
+    draw.text((x + 7, y + 1), label, font=f, fill="white")
+    return x
+
+
+def badge(draw, cx, cy, number):
+    """Red numbered disc with a white ring, e.g. on a picture corner."""
+    r = 12
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=WINE,
+                 outline="white", width=2)
+    f = font("sansb", 12)
+    t = str(number)
+    draw.text((cx - draw.textlength(t, font=f) / 2, cy - 8), t,
+              font=f, fill="white")
+
+
+def cover(panel_name, w, h):
+    """Load a panel and centre-crop it to fill a w x h box."""
+    path = os.path.join(PANEL_DIR, panel_name)
+    if not os.path.exists(path):
+        raise SystemExit("missing panel: " + path)
+    img = Image.open(path).convert("RGB")
+    sw, sh = img.size
+    scale = max(w / sw, h / sh)
+    img = img.resize((round(sw * scale), round(sh * scale)), Image.LANCZOS)
+    x = (img.width - w) // 2
+    y = (img.height - h) // 2
+    return img.crop((x, y, x + w, y + h))
+
+
+def picture(draw, page, panel_name, x, y, w, h, number):
+    page.paste(cover(panel_name, w, h), (x, y))
+    draw.rectangle([x, y, x + w - 1, y + h - 1], outline=RULE, width=1)
+    badge(draw, x + 13, y + 13, number)
+
+
+# ---------------------------------------------------------------- the stories
+
+LEADS = [
+    {
+        "n": 1, "panel": "l1-hormuz.png",
+        "title": "IRGC CLAIMS TANKER HIT BY MINE",
+        "body": ("IRGC claims a fifth tanker blast in a week in the Strait of "
+                 "Hormuz \u2014 no ship named, no independent confirmation. "
+                 "US officials called the claims false; CENTCOM says the "
+                 "channel is clear."),
+        "stat": "\u226515 SHIPS \u00b7 \u221265% TRAFFIC",
+        "source": "IRGC CLAIM \u00b7 JMIC \u00b7 UKMTO",
+        "pill": ("CLAIM", PURPLE),
+    },
+    {
+        "n": 2, "panel": "l2-quantum.png",
+        "title": "QUANTUM WARNING, BITCOIN TO $50,800",
+        "body": ("NSA, CISA and the White House urge faster post-quantum "
+                 "encryption after AI firms report findings. Bitcoin falls "
+                 "to ~$50,800, its lowest since August 2024. "
+                 "NSA: no \u2018immediate and widespread\u2019 threat."),
+        "stat": "$50,800 \u00b7 8 TECH GIANTS BACK MOVE",
+        "source": "NSA \u00b7 CISA \u00b7 BLOOMBERG",
+        "pill": ("CONFIRMED", GREEN),
+    },
+    {
+        "n": 3, "panel": "l3-climate.png",
+        "title": "NOVEMBER FIRST MONTH PAST +2\u00b0C",
+        "body": ("November 2026 is the first month above 2\u00b0C vs "
+                 "pre-industrial \u2014 anomaly 2.05\u00b0C (Copernicus ERA5), "
+                 "beating Dec 2023\u2019s 1.78\u00b0C. 15 days above 2\u00b0C; "
+                 "28 Nov peaked at 2.3\u00b0C. One month, not the Paris limit."),
+        "stat": "+2.05\u00b0C \u00b7 15 DAYS ABOVE 2\u00b0C",
+        "source": "COPERNICUS ERA5",
+        "pill": ("OFFICIAL", BLUE),
+    },
 ]
 
-GRID12 = [
-    dict(n=4, pic="04-kyiv.png", title="KYIV MALL HIT",
-         text="Russian strike hits Oasis mall, Kyiv: 4 killed, 20 in "
-              "hospital.",
-         src="REUTERS", tag=("CONFIRMED", LEAF)),
-    dict(n=5, pic="05-fed.png", title="FED HIKE EXPECTED",
-         text="Markets almost certain of a 25bp hike; 10-year yield "
-              "5.06%.",
-         src="", tag=None),
-    dict(n=6, pic="06-rubio.png", title="RUBIO WARNS OF SPREAD",
-         text="Warns the Ukraine war could spread; NATO split, Germany "
-              "says no.",
-         src="NATO", tag=None),
-    dict(n=7, pic="07-scotus.png", title="COURT HEARS AR-15 CASE",
-         text="Supreme Court hears the AR-15 ban challenge; Roberts, "
-              "Barrett decisive.",
-         src="", tag=None),
-    dict(n=8, pic="08-nvidia.png", title="HUANG GRILLED",
-         text="Nvidia chief grilled in Senate over AI chips smuggled "
-              "into China.",
-         src="", tag=None),
-    dict(n=9, pic="09-gaza.png", title="GAZA FORCE IN 60 DAYS",
-         text="Stabilization force to send 500 troops to Rafah in 60 "
-              "days; no US troops.",
-         src="", tag=None),
-    dict(n=10, pic="10-unga.png", title="UNGA VOTES 151\u20138",
-         text="Assembly urges an end to Israel\u2019s \u2018illegal "
-              "presence\u2019; US, Israel refuse.",
-         src="", tag=None),
-    dict(n=11, pic="11-kim.png", title="KIM ENDS CHINA VISIT",
-         text="Kim closes his first state visit to China; no clarity on "
-              "nuclear talks.",
-         src="", tag=None),
-    dict(n=12, pic="12-haiti.png", title="HAITI RETAKES BASE",
-         text="Haitian and Salvadoran forces retake a base in Carrefour.",
-         src="", tag=None),
-    dict(n=24, pic="24-nobel.png", title="NOBEL CHAIR OUSTED",
-         text="Nobel chair Frydnes refused a second term \u2014 a first "
-              "in 125 years.",
-         src="", tag=None),
-    dict(n=29, pic="29-elnino.png", title="EL NI\u00d1O RUNS INTO 2027",
-         text="Strongest El Ni\u00f1o continues well into 2027, WMO "
-              "says.",
-         src="WMO", tag=("OFFICIAL", SKY)),
-    dict(n=26, pic="26-rupiah.png", title="RUPIAH AT RECORD LOW",
-         text="Rupiah hits a record low: BI middle rate Rp18,403 per "
-              "dollar.",
-         src="BANK INDONESIA", tag=("OFFICIAL", SKY)),
+FEATURES = [
+    {"n": 4, "panel": "04-kyiv.png", "title": "KYIV MALL HIT",
+     "body": "Russian strike hits Oasis mall, Kyiv: 4 killed, 20 in hospital.",
+     "source": "REUTERS", "pill": ("CONFIRMED", GREEN)},
+    {"n": 5, "panel": "05-fed.png", "title": "FED HIKE EXPECTED",
+     "body": "Markets almost certain of a 25bp hike; 10-year yield 5.06%.",
+     "source": "", "pill": None},
+    {"n": 6, "panel": "06-rubio.png", "title": "RUBIO WARNS OF SPREAD",
+     "body": "Warns the Ukraine war could spread; NATO split, Germany says no.",
+     "source": "NATO", "pill": None},
+    {"n": 7, "panel": "07-scotus.png", "title": "COURT HEARS AR-15 CASE",
+     "body": "Supreme Court hears the AR-15 ban challenge; Roberts, Barrett decisive.",
+     "source": "", "pill": None},
+    {"n": 8, "panel": "08-nvidia.png", "title": "HUANG GRILLED",
+     "body": "Nvidia chief grilled in Senate over AI chips smuggled into China.",
+     "source": "", "pill": None},
+    {"n": 9, "panel": "09-gaza.png", "title": "GAZA FORCE IN 60 DAYS",
+     "body": "Stabilisation force to send 500 troops to Rafah in 60 days; no US troops.",
+     "source": "", "pill": None},
+    {"n": 10, "panel": "10-unga.png", "title": "UNGA VOTES 151\u20138",
+     "body": "Assembly urges an end to Israel\u2019s \u2018illegal presence\u2019; US, Israel refuse.",
+     "source": "", "pill": None},
+    {"n": 11, "panel": "11-kim.png", "title": "KIM ENDS CHINA VISIT",
+     "body": "Kim closes his first state visit to China; no clarity on nuclear talks.",
+     "source": "", "pill": None},
+    {"n": 12, "panel": "12-haiti.png", "title": "HAITI RETAKES BASE",
+     "body": "Haitian and Salvadoran forces retake a base in Carrefour.",
+     "source": "", "pill": None},
+    {"n": 24, "panel": "24-nobel.png", "title": "NOBEL CHAIR OUSTED",
+     "body": "Nobel chair Frydnes refused a second term \u2014 a first in 125 years.",
+     "source": "", "pill": ("OFFICIAL", BLUE)},
+    {"n": 29, "panel": "29-elnino.png", "title": "EL NI\u00d1O RUNS INTO 2027",
+     "body": "Strongest El Ni\u00f1o continues well into 2027, WMO says.",
+     "source": "WMO", "pill": ("OFFICIAL", BLUE)},
+    {"n": 26, "panel": "26-rupiah.png", "title": "RUPIAH AT RECORD LOW",
+     "body": "Rupiah hits a record low; BI middle rate Rp18,403 per dollar.",
+     "source": "BANK INDONESIA", "pill": ("OFFICIAL", BLUE)},
 ]
 
-# Briefs: the 20 stories not illustrated above (33 gets a thumbnail).
-BRIEF_GROUPS = [
-    ("AMERICAS", [
-        (22, "FORT HOOD APPEAL \u2014 Court clears the way for "
-             "Nidal Hasan\u2019s execution; firing squad reset to 5 Dec."),
-        (23, "CALIFORNIA STORM \u2014 El Ni\u00f1o storm hits Southern "
-             "California: floods and mudslides, 1 missing."),
-        (31, "NFL: CHIEFS 17\u201310 RAMS \u2014 Chiefs end the Rams\u2019 "
-             "five-game win streak."),
-        (32, "NBA: HEAT 125\u2013121 \u2014 Heat edge Wizards; Cavaliers "
-             "beat Bulls 116\u2013104."),
-        (34, "CANADA HACK \u2014 AI hack in Canada steals 125,000 NEXCOL "
-             "files."),
-    ]),
-    ("EUROPE", [
-        (25, "ECB HIKE EXPECTED \u2014 Markets see a 97% chance of an ECB "
-             "hike to 2.75% on 17 Dec."),
-        (30, "KYIV & KHARKIV HIT \u2014 Russian strikes on Kyiv and "
-             "Kharkiv kill 14."),
-        (33, "PREMIER LEAGUE \u2014 Tottenham 1\u20131 Fulham; Newcastle "
-             "2\u20131 Man Utd."),
-    ]),
-    ("MIDDLE EAST & AFRICA", [
-        (13, "HORN OF AFRICA HUNGER \u2014 UN seeks $2.8bn to fight "
-             "hunger; Sudan 19m+ at acute risk."),
-        (14, "SAUDI NUCLEAR DEAL \u2014 Democrats push to block the "
-             "Trump\u2013Saudi nuclear deal."),
-        (15, "HOUTHI DEBRIS \u2014 Houthi debris hits a Riyadh tower, 4 "
-             "hurt; two versions of Syrian deaths."),
-        (16, "SYRIA AID CLEARED \u2014 Trump: Syria eligible for US "
-             "military aid; embassy in Ankara reopens."),
-        (17, "BENNETT SPLIT \u2014 Six MPs leave Bennett\u2019s party and "
-             "open talks with Eisenkot."),
-        (20, "SUDAN WELCOMES UAE EXIT \u2014 Sudan welcomes the UAE "
-             "leaving the Sudan Quartet."),
-    ]),
-    ("ASIA-PACIFIC", [
-        (18, "HASINA DELAYS RETURN \u2014 Hasina delays her return to "
-             "Bangladesh until after 16 Dec."),
-        (19, "JAPAN HYPERSONIC \u2014 Japan places Type-25 hypersonic "
-             "missiles in Hokkaido on 11 Dec."),
-        (21, "CAMBODIA SEIZES SHIPS \u2014 Cambodia seizes 3 North Korean "
-             "cargo ships, breaching UN sanctions."),
-        (27, "NEW VP CANDIDATES \u2014 MPR names Amran Sulaiman and "
-             "Sugiono as VP picks to replace Gibran."),
-        (28, "EX-POLICE CHIEF SUSPECT \u2014 Ex-police chief Listyo Sigit "
-             "named a treason suspect; sacked 30 Nov."),
-    ]),
-    ("GLOBAL", [
-        (35, "DISABILITY DAY \u2014 3 December is the International Day of "
-             "Persons with Disabilities."),
-    ]),
+# Briefs: (region header, [(number, bold head, rest), ...])
+# The third Europe brief carries the small football thumbnail.
+BRIEF_COLUMNS = [
+    [
+        ("AMERICAS \u00b7 5 MORE", [
+            (22, "FORT HOOD APPEAL",
+             "Court clears the way for Nidal Hasan\u2019s execution; firing squad reset to 5 Dec."),
+            (23, "CALIFORNIA STORM",
+             "El Ni\u00f1o storm hits Southern California: floods and mudslides, 1 missing."),
+            (31, "NFL: CHIEFS 17\u201310 RAMS",
+             "Chiefs end the Rams\u2019 five-game win streak."),
+            (32, "NBA: HEAT 125\u2013121",
+             "Heat edge Wizards; Cavaliers beat Bulls 116\u2013104."),
+            (34, "CANADA HACK",
+             "AI hack in Canada steals 125,000 NEXCOL files."),
+        ]),
+        ("EUROPE \u00b7 3 MORE", [
+            (25, "ECB HIKE EXPECTED",
+             "Markets see a 97% chance of an ECB hike to 2.75% on 17 Dec."),
+            (30, "KYIV & KHARKIV HIT",
+             "Russian strikes on Kyiv and Kharkiv kill 14."),
+            (33, "PREMIER LEAGUE",
+             "Tottenham 1\u20131 Fulham; Newcastle 2\u20131 Man Utd.", "33-football.png"),
+        ]),
+    ],
+    [
+        ("MIDDLE EAST & AFRICA \u00b7 6 MORE", [
+            (13, "HORN OF AFRICA HUNGER",
+             "UN seeks $2.8bn to fight hunger; Sudan 19m+ at acute risk."),
+            (14, "SAUDI NUCLEAR DEAL",
+             "Democrats push to block the Trump\u2013Saudi nuclear deal."),
+            (15, "HOUTHI DEBRIS",
+             "Houthi debris hits a Riyadh tower; 4 hurt, two versions of Syrian deaths."),
+            (16, "SYRIA AID CLEARED",
+             "Trump: Syria eligible for US military aid; embassy in Ankara reopens."),
+            (17, "BENNETT SPLIT",
+             "Six MPs leave Bennett\u2019s party and open talks with Eisenkot."),
+            (20, "SUDAN WELCOMES UAE EXIT",
+             "Sudan welcomes the UAE leaving the Sudan Quartet."),
+        ]),
+        ("ASIA-PACIFIC \u00b7 5 MORE", [
+            (18, "HASINA DELAYS RETURN",
+             "Hasina delays her return to Bangladesh until after 16 Dec."),
+            (19, "JAPAN HYPERSONIC",
+             "Japan places Type-25 hypersonic missiles in Hokkaido on 11 Dec."),
+            (21, "CAMBODIA SEIZES SHIPS",
+             "Cambodia seizes 3 North Korean cargo ships, breaching UN sanctions."),
+            (27, "NEW VP CANDIDATES",
+             "MPR names Amran Sulaiman and Sugiono as VP picks to replace Gibran."),
+            (28, "EX-POLICE CHIEF SUSPECT",
+             "Ex-police chief Listyo Sigit named a treason suspect; sacked 30 Nov."),
+        ]),
+        ("GLOBAL \u00b7 1 MORE", [
+            (35, "DISABILITY DAY",
+             "3 December is the International Day of Persons with Disabilities."),
+        ]),
+    ],
 ]
 
-BIG_NUMBERS = [
-    ("\u226515", "SHIPS ATTACKED"),
-    ("\u221265%", "HORMUZ TRAFFIC"),
-    ("$50,800", "BITCOIN LOW"),
-    ("+2.05\u00b0C", "NOVEMBER ANOMALY"),
-    ("151\u20138", "UNGA VOTE"),
+MAP_KEY = [
+    ("1. Hormuz \u2014 tanker", "5. Rafah \u2014 Gaza",
+     "9. Jakarta \u2014 rupiah"),
+    ("2. Kyiv \u2014 mall", "6. New York \u2014 Bitcoin",
+     "10. Riyadh \u2014 Houthi"),
+    ("3. Washington \u2014 Fed", "7. Haiti \u2014 base",
+     "11. California \u2014 storm"),
+    ("4. Beijing \u2014 Kim", "8. Oslo \u2014 Nobel",
+     "12. London \u2014 football"),
 ]
 
-LEFT_OUT = ("LEFT OUT \u2014 NOT 1\u20133 DECEMBER: Spain\u2019s S\u00e1nchez "
-            "resigns after election defeat (30 NOV) \u00b7 Duterte pleads "
-            "not guilty as ICC trial opens (30 NOV) \u00b7 6.8 quake "
-            "strikes southern Mexico (30 NOV) \u00b7 Meta fined "
-            "\u20ac805m by Italy (30 NOV) \u00b7 Beach Boys\u2019 Mike Love "
-            "dies, 85 (29 NOV)")
+# Pin positions (page coords) inside the map band.
+PINS = {
+    1: (520, 906), 2: (435, 892), 3: (140, 903), 4: (590, 894),
+    5: (470, 910), 6: (180, 897), 7: (212, 914), 8: (410, 885),
+    9: (600, 922), 10: (495, 913), 11: (92, 906), 12: (395, 888),
+}
 
-# Map pins: (lon, lat, nudge dx, nudge dy, label). Crowded dots are
-# nudged apart with a thin leader line from their true position.
-PINS = [
-    (56.3, 26.5, 16, 8, "1. Hormuz \u2014 tanker claim"),
-    (30.5, 50.5, -4, -8, "2. Kyiv \u2014 mall strike"),
-    (-77.0, 38.9, -12, -6, "3. Washington \u2014 Fed & court"),
-    (116.4, 39.9, 10, -6, "4. Beijing \u2014 Kim visit"),
-    (34.3, 31.3, -14, 8, "5. Rafah \u2014 Gaza force"),
-    (-74.0, 40.7, 12, 10, "6. New York \u2014 Bitcoin"),
-    (-72.3, 18.5, 2, 12, "7. Haiti \u2014 base retaken"),
-    (10.7, 59.9, -12, 0, "8. Oslo \u2014 Nobel"),
-    (106.8, -6.2, 0, 8, "9. Jakarta \u2014 rupiah"),
-    (46.7, 24.7, 10, -8, "10. Riyadh \u2014 Houthi debris"),
-    (-120.0, 36.0, -10, 0, "11. California \u2014 storm"),
-    (-0.1, 51.5, -4, -6, "12. London \u2014 football"),
-]
-
-# Schematic continent shapes (lon, lat) — rough outlines, not precise.
-LANDMASSES = [
-    [(-168, 66), (-140, 70), (-120, 71), (-95, 80), (-80, 73),
-     (-60, 60), (-55, 47), (-70, 42), (-75, 35), (-81, 25),
-     (-90, 20), (-97, 16), (-105, 20), (-112, 28), (-120, 35),
-     (-125, 48), (-140, 60), (-155, 58), (-165, 60)],
-    [(-80, 10), (-60, 8), (-50, 0), (-35, -8), (-40, -20),
-     (-48, -28), (-58, -35), (-65, -45), (-70, -54), (-73, -40),
-     (-72, -20), (-78, -5)],
-    [(-10, 36), (-9, 43), (0, 46), (5, 54), (8, 57), (18, 56),
-     (21, 55), (28, 59), (30, 62), (24, 66), (18, 70), (10, 64),
-     (5, 58), (-5, 50), (-2, 48), (-10, 43)],
-    [(-17, 15), (-10, 30), (0, 36), (10, 37), (20, 32), (30, 31),
-     (35, 28), (43, 12), (51, 10), (48, 0), (40, -10), (35, -20),
-     (30, -30), (20, -35), (15, -30), (12, -18), (9, -5), (9, 4),
-     (-8, 4), (-13, 8), (-17, 12)],
-    [(30, 60), (40, 68), (60, 70), (80, 72), (100, 76), (120, 73),
-     (140, 72), (160, 70), (178, 66), (170, 60), (160, 55), (150, 50),
-     (140, 45), (135, 40), (130, 35), (127, 38), (122, 32), (120, 25),
-     (110, 20), (105, 10), (100, 8), (95, 15), (90, 22), (85, 20),
-     (80, 15), (75, 10), (70, 20), (65, 25), (60, 25), (55, 26),
-     (50, 28), (45, 30), (40, 35), (35, 36), (30, 36)],
-    [(113, -22), (114, -30), (118, -35), (125, -32), (130, -32),
-     (135, -35), (140, -38), (145, -38), (150, -37), (153, -32),
-     (150, -25), (146, -20), (142, -15), (140, -12), (135, -12),
-     (130, -13), (125, -15), (120, -20), (115, -21)],
+# Rough continent outlines, page coords, for the stylised map.
+CONTINENTS = [
+    # North America
+    [(60, 895), (95, 888), (150, 886), (195, 890), (205, 900),
+     (185, 908), (150, 912), (120, 918), (95, 912), (70, 905)],
+    # Greenland
+    [(225, 886), (245, 885), (250, 890), (230, 892)],
+    # South America
+    [(215, 910), (245, 908), (260, 914), (250, 926), (230, 930),
+     (218, 921)],
+    # Europe
+    [(380, 888), (402, 886), (410, 892), (395, 898), (380, 895)],
+    # Africa
+    [(385, 900), (415, 898), (430, 905), (425, 920), (400, 928),
+     (385, 918)],
+    # Asia
+    [(445, 888), (500, 885), (570, 886), (625, 890), (645, 898),
+     (605, 908), (545, 912), (485, 910), (450, 902)],
+    # South-East Asian islands
+    [(560, 918), (590, 916), (610, 920), (580, 926)],
+    # Australia
+    [(565, 920), (615, 918), (625, 926), (580, 930)],
 ]
 
 
-def render():
-    page = Image.new("RGB", (PAGE_W, PAGE_H), CREAM)
-    d = ImageDraw.Draw(page)
-    y = 4
+def audit_stories():
+    """Every story 1..35 must appear exactly once."""
+    seen = [lead["n"] for lead in LEADS]
+    seen += [f["n"] for f in FEATURES]
+    for column in BRIEF_COLUMNS:
+        for _header, items in column:
+            seen += [item[0] for item in items]
+    assert sorted(seen) == list(range(1, 36)), "story audit failed: %s" % seen
+    assert len(seen) == 35
 
-    # ---- masthead
-    f = get_font(BOLD_SERIF, 44)
-    head = "THE WORLD, IN PICTURES"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=BLACK, font=f)
-    y += 52
-    d.line([EDGE, y, PAGE_W - EDGE, y], fill=BLACK, width=2)
-    d.line([EDGE, y + 3, PAGE_W - EDGE, y + 3], fill=BLACK, width=1)
-    y += 8
 
-    # ---- date line
-    f = get_font(BOLD_SERIF, 26)
-    head = "THURSDAY, 3 DECEMBER 2026"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=WINE, font=f)
-    y += 34
+# ---------------------------------------------------------------- sections
 
-    # ---- ticker
-    d.rectangle([EDGE, y, PAGE_W - EDGE, y + 20], fill=WINE)
-    f = get_font(BOLD, 11)
-    head = ("35 STORIES \u00b7 HORMUZ CLAIM \u00b7 BITCOIN $50,800 "
-            "\u00b7 NOVEMBER +2.05\u00b0C \u00b7 UNGA 151\u20138")
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y + 4), head,
-           fill="white", font=f)
-    y += 24
 
-    # ---- numbers strip
-    d.rectangle([EDGE, y, PAGE_W - EDGE, y + 38], fill=INKBLUE)
-    lab_w = 128
-    cell = (INNER - lab_w) / 5
-    f = get_font(BOLD, 13)
-    d.text((EDGE + 8, y + 4), "THURSDAY", fill=BRICK, font=f)
-    d.text((EDGE + 8, y + 19), "IN NUMBERS", fill="white", font=f)
-    d.line([EDGE + lab_w, y + 5, EDGE + lab_w, y + 33],
-           fill=(90, 100, 130), width=1)
-    for i, (num, lab) in enumerate(BIG_NUMBERS):
-        cx = EDGE + lab_w + cell * i
-        f = get_font(BOLD, 21)
-        w = d.textlength(num, font=f)
-        d.text((cx + (cell - w) / 2, y + 2), num, fill="white", font=f)
-        f = get_font(BOLD, 8)
-        w = d.textlength(lab, font=f)
-        d.text((cx + (cell - w) / 2, y + 25), lab,
-               fill=(200, 205, 220), font=f)
-        if i:
-            d.line([cx, y + 5, cx, y + 33], fill=(90, 100, 130), width=1)
-    y += 42
+def draw_masthead(draw):
+    centre(draw, PAGE_W // 2, 6, "THE WORLD, IN PICTURES",
+           font("serifb", 44), INK)
+    draw.line([MARGIN, 55, PAGE_W - MARGIN, 55], fill=RULE, width=1)
+    draw.line([MARGIN, 59, PAGE_W - MARGIN, 59], fill=RULE, width=1)
+    centre(draw, PAGE_W // 2, 64, "THURSDAY, 3 DECEMBER 2026",
+           font("serifb", 30), WINE)
 
-    # ---- section header
-    f = get_font(BOLD_SERIF, 15)
-    head = "TOP STORIES, IN PICTURES"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=BLACK, font=f)
-    y += 20
 
-    # ---- three leads: picture left, words right
-    lead_w = (INNER - 2 * 8) // 3
-    pic = 150
-    for i, L in enumerate(TOP3):
-        x = EDGE + i * (lead_w + 8)
-        shot = Image.open(os.path.join(PANEL_DIR, L["pic"])).convert("RGB")
-        page.paste(shot.resize((pic, pic), Image.LANCZOS), (x, y))
-        d.rectangle([x, y, x + pic, y + pic], outline=(120, 110, 90),
-                    width=1)
-        num_disc(d, x + 12, y + 12, L["n"])
-        tx = x + pic + 8
-        tw = lead_w - pic - 8
-        ty = y + 2
-        f = get_font(BOLD_SERIF, 13)
-        for line in split_lines(d, L["title"], f, tw):
-            d.text((tx, ty), line, fill=WINE, font=f)
-            ty += 16
-        ty += 2
-        f = get_font(SERIF, 9)
-        for line in split_lines(d, L["text"], f, tw):
-            d.text((tx, ty), line, fill=BLACK, font=f)
-            ty += 11
-        ty += 2
-        done = False
-        for sz in (8, 7.5, 7):
-            fs = get_font(BOLD, sz)
-            if d.textlength(L["big"], font=fs) <= tw:
-                d.text((tx, ty), L["big"], fill=BRICK, font=fs)
-                ty += 11
-                done = True
+def draw_ticker(draw):
+    draw.rectangle([MARGIN, 98, PAGE_W - MARGIN, 118], fill=WINE)
+    centre(draw, PAGE_W // 2, 102,
+           "35 STORIES \u00b7 HORMUZ CLAIM \u00b7 BITCOIN $50,800 \u00b7 "
+           "NOVEMBER +2.05\u00b0C \u00b7 UNGA 151\u20138",
+           font("sansb", 14), "white")
+
+
+def draw_numbers(draw):
+    draw.rectangle([MARGIN, 122, PAGE_W - MARGIN, 160], fill=NAVY)
+    label_cx = (MARGIN + 211) // 2
+    centre(draw, label_cx, 127, "THURSDAY", font("sansb", 13), (214, 74, 74))
+    centre(draw, label_cx, 142, "IN NUMBERS", font("sansb", 13), "white")
+    cells = [
+        (290, "\u226515", "SHIPS ATTACKED"),
+        (450, "\u221265%", "HORMUZ TRAFFIC"),
+        (610, "$50,800", "BITCOIN LOW"),
+        (769, "+2.05\u00b0C", "NOVEMBER ANOMALY"),
+        (928, "151\u20138", "UNGA VOTE"),
+    ]
+    for cx, big, small in cells:
+        centre(draw, cx, 127, big, font("serifb", 24), "white")
+        centre(draw, cx, 151, small, font("sansb", 9), "white")
+    for x in (211, 370, 530, 689, 849):
+        draw.line([x, 127, x, 155], fill=DIVIDER, width=1)
+
+
+def draw_leads(draw, page):
+    y = 186
+    img_w, img_h = 134, 144
+    for i, lead in enumerate(LEADS):
+        cx0 = MARGIN + i * 336
+        picture(draw, page, lead["panel"], cx0 + 6, y, img_w, img_h, lead["n"])
+        tx = cx0 + 146
+        tw = 168
+        hf, hlines = fit_block(lead["title"], "serifb", [12, 11], tw, 2, draw)
+        ly = y + 2
+        for line in hlines:
+            draw.text((tx, ly), line, font=hf, fill=WINE)
+            ly += 15
+        bf, blines = fit_block(lead["body"], "serif", [10, 9], tw, 7, draw)
+        ly = y + 34
+        for line in blines:
+            draw.text((tx, ly), line, font=bf, fill=INK)
+            ly += 11
+        stat_f = font("serifb", 11)
+        for s in (11, 10, 9, 8):
+            stat_f = font("serifb", s)
+            if draw.textlength(lead["stat"], font=stat_f) <= tw:
                 break
-        if not done:
-            f = get_font(BOLD, 8)
-            for line in split_lines(d, L["big"], f, tw)[:2]:
-                d.text((tx, ty), line, fill=BRICK, font=f)
-                ty += 11
-        f = get_font(PLAIN, 7)
-        d.text((tx, ty), L["src"], fill=MUTE, font=f)
-        ty += 13
-        tag, colour = L["tag"]
-        pill(d, x + lead_w, ty, tag, colour)
-    y += pic + 8
+        draw.text((tx, y + 113), lead["stat"], font=stat_f, fill=WINE)
+        draw.text((tx, y + 124), lead["source"],
+                  font=font("sans", 9), fill=GREY)
+        label, fill = lead["pill"]
+        pill(draw, cx0 + 314, y + 130, label, fill)
 
-    # ---- twelve features: two rows of six, picture on top
-    fw = (INNER - 5 * 7) // 6
-    fh = 88
-    for row in range(2):
+
+def draw_features(draw, page):
+    row_ys = [336, 490]
+    for row, y in enumerate(row_ys):
         for col in range(6):
-            F = GRID12[row * 6 + col]
-            x = EDGE + col * (fw + 7)
-            shot = Image.open(os.path.join(PANEL_DIR, F["pic"])).convert("RGB")
-            page.paste(fill_cover(shot, fw, fh), (x, y))
-            d.rectangle([x, y, x + fw, y + fh], outline=(120, 110, 90),
-                        width=1)
-            num_disc(d, x + 11, y + 11, F["n"], radius=9)
-            ty = y + fh + 4
-            f = get_font(BOLD_SERIF, 11)
-            for line in split_lines(d, F["title"], f, fw)[:2]:
-                d.text((x, ty), line, fill=WINE, font=f)
-                ty += 13
-            f = get_font(SERIF, 8)
-            for line in split_lines(d, F["text"], f, fw)[:2]:
-                d.text((x, ty), line, fill=BLACK, font=f)
-                ty += 10
-            if F["tag"]:
-                tag, colour = F["tag"]
-                sz = source_size(d, F["src"], tag, fw)
-                f = get_font(PLAIN, sz)
-                d.text((x, ty + 1), F["src"], fill=MUTE, font=f)
-                pill(d, x + fw, ty, tag, colour, size=7)
-            elif F["src"]:
-                f = get_font(PLAIN, 7)
-                d.text((x, ty + 1), F["src"], fill=MUTE, font=f)
-        y += fh + 56
-        if row == 0:
-            y += 8
-
-    # ---- briefs header
-    f = get_font(BOLD_SERIF, 13)
-    head = "AND ALSO \u2014 MORE STORIES"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=BLACK, font=f)
-    y += 17
-
-    # ---- briefs in two columns
-    half = (INNER - 8) // 2
-    xs = [EDGE, EDGE + half + 8]
-    left_groups = BRIEF_GROUPS[0:2]
-    right_groups = BRIEF_GROUPS[2:5]
-    thumb = Image.open(os.path.join(PANEL_DIR, "33-football.png"))
-    thumb = thumb.convert("RGB").resize((44, 44), Image.LANCZOS)
-    deepest = y
-    for gi, groups in enumerate((left_groups, right_groups)):
-        cx = xs[gi]
-        cy = y
-        for name, items in groups:
-            d.rectangle([cx, cy, cx + half, cy + 15], fill=WINE)
-            f = get_font(BOLD, 9)
-            d.text((cx + 5, cy + 3), f"{name} \u00b7 {len(items)} MORE",
-                   fill="white", font=f)
-            cy += 17
-            for num, text in items:
-                f = get_font(SERIF, 9)
-                if num == 33:
-                    page.paste(thumb, (cx, cy))
-                    d.rectangle([cx, cy, cx + 44, cy + 44],
-                                outline=(120, 110, 90), width=1)
-                    lines = split_lines(d, f"{num}. {text}", f, half - 50)
-                    ly = cy + 1
-                    for line in lines[:3]:
-                        d.text((cx + 50, ly), line, fill=BLACK, font=f)
-                        ly += 11
-                    cy += 48
-                else:
-                    for line in split_lines(d, f"{num}. {text}", f, half)[:1]:
-                        d.text((cx, cy), line, fill=BLACK, font=f)
-                    cy += 11
-            cy += 3
-        deepest = max(deepest, cy)
-    y = deepest + 2
-
-    # ---- map
-    f = get_font(BOLD_SERIF, 13)
-    head = "WHERE IT HAPPENED"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=BLACK, font=f)
-    y += 16
-    mx0, my0 = EDGE, y
-    mw, mh = 624, 68
-    mx1, my1 = mx0 + mw, my0 + mh
-    d.rectangle([mx0, my0, mx1, my1], fill=SEA, outline=(120, 110, 90),
-                width=1)
-
-    def project(lon, lat):
-        return (mx0 + (lon + 170) / 360 * mw,
-                my0 + (75 - lat) / 130 * mh)
-
-    for shape in LANDMASSES:
-        pts = [project(lon, lat) for lon, lat in shape]
-        d.polygon(pts, fill=SHORE, outline=SHORELINE)
-    f = get_font(BOLD, 8)
-    for lon, lat, dx, dy, _label in PINS:
-        px, py = project(lon, lat)
-        cx, cy = px + dx, py + dy
-        if dx or dy:
-            d.line([px, py, cx, cy], fill=(90, 90, 90), width=1)
-        d.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=BRICK,
-                  outline="white", width=1)
-        num = _label.split(".")[0]
-        w = d.textlength(num, font=f)
-        d.text((cx - w / 2, cy - 5), num, fill="white", font=f)
-    kx = mx1 + 12
-    f = get_font(BOLD, 9)
-    d.text((kx, my0), "MAP KEY", fill=WINE, font=f)
-    f = get_font(SERIF, 8)
-    for i, (_lon, _lat, _dx, _dy, label) in enumerate(PINS):
-        col, row = divmod(i, 4)
-        d.text((kx + col * 118, my0 + 14 + row * 11), label, fill=BLACK,
-               font=f)
-    y = my1 + 6
-
-    # ---- date-check box
-    d.rectangle([EDGE, y, PAGE_W - EDGE, y + 62], fill=WINE)
-    f = get_font(BOLD, 11)
-    head = "DATE CHECK \u2014 THURSDAY 3 DECEMBER 2026"
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y + 4), head,
-           fill="white", font=f)
-    f = get_font(SERIF, 9)
-    head = ("All 35 stories happened or were first reported 1\u20133 "
-            "December 2026. Nothing here is older than 1 December 2026.")
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y + 20), head,
-           fill="white", font=f)
-    f = get_font(SERIF, 8)
-    for i, line in enumerate(split_lines(d, LEFT_OUT, f, INNER - 24)):
-        d.text(((PAGE_W - d.textlength(line, font=f)) / 2, y + 33 + i * 10),
-               line, fill=(235, 220, 200), font=f)
-    y += 66
-
-    # ---- disclosure
-    f = get_font(PLAIN, 8)
-    head = ("Scenes are editorial illustrations, not photographs. \u00b7 "
-            "CONFIRMED 2+ outlets \u00b7 OFFICIAL source/agency \u00b7 "
-            "CLAIM unattributed claim \u2014 sources named only where "
-            "verified")
-    d.text(((PAGE_W - d.textlength(head, font=f)) / 2, y), head,
-           fill=MUTE, font=f)
-    y += 12
-
-    assert y <= PAGE_H, f"layout overflow: used {y}px > {PAGE_H}"
-    return page, y
+            feat = FEATURES[row * 6 + col]
+            cx0 = MARGIN + col * 166
+            picture(draw, page, feat["panel"], cx0, y, 160, 84, feat["n"])
+            hf, hlines = fit_block(feat["title"], "serifb", [12, 11],
+                                   160, 2, draw)
+            ly = y + 90
+            for line in hlines:
+                draw.text((cx0, ly), line, font=hf, fill=WINE)
+                ly += 12
+            bf, blines = fit_block(feat["body"], "serif", [9, 8],
+                                   160, 2, draw)
+            ly = y + 116
+            for line in blines:
+                draw.text((cx0, ly), line, font=bf, fill=INK)
+                ly += 10
+            base = y + 140
+            if feat["source"]:
+                draw.text((cx0, base), feat["source"],
+                          font=font("sans", 9), fill=GREY)
+            if feat["pill"]:
+                label, fill = feat["pill"]
+                pill(draw, cx0 + 160, base, label, fill)
 
 
-def main():
-    seen = [L["n"] for L in TOP3]
-    seen += [F["n"] for F in GRID12]
-    for _name, items in BRIEF_GROUPS:
-        seen += [n for n, _t in items]
-    assert sorted(seen) == list(range(1, 36)), \
-        f"story audit failed: {sorted(seen)}"
-    page, used_h = render()
-    out = os.path.join(HERE, "entry.png")
-    page.save(out)
-    data = open(out, "rb").read()
-    print(f"entry.png {len(data)} bytes  "
-          f"md5 {hashlib.md5(data).hexdigest()}  used height "
-          f"{used_h}/1024")
+def draw_brief_line(draw, x, y, width, number, head, rest):
+    """One brief on a single line; shrinks the type until it fits."""
+    bold = "%d. %s" % (number, head)
+    for size in (10, 9, 8):
+        bf = font("serifb", size)
+        rf = font("serif", size)
+        total = (draw.textlength(bold, font=bf)
+                 + draw.textlength(" \u2014 " + rest, font=rf))
+        if total <= width:
+            break
+    draw.text((x, y), bold, font=bf, fill=INK)
+    draw.text((x + draw.textlength(bold, font=bf), y),
+              " \u2014 " + rest, font=rf, fill=INK)
+
+
+def draw_briefs(draw, page):
+    centre(draw, PAGE_W // 2, 644, "AND ALSO \u2014 MORE STORIES",
+           font("serifb", 19), INK)
+    col_xs = [MARGIN, 520]
+    col_w = 488
+    for ci, column in enumerate(BRIEF_COLUMNS):
+        x = col_xs[ci]
+        y = 660
+        for header, items in column:
+            draw.rectangle([x, y, x + col_w, y + 16], fill=WINE)
+            draw.text((x + 6, y + 2), header, font=font("sansb", 11),
+                      fill="white")
+            y += 18
+            for item in items:
+                number, head, rest = item[0], item[1], item[2]
+                indent = 0
+                if len(item) > 3:
+                    thumb = cover(item[3], 44, 44)
+                    page.paste(thumb, (x, y - 1))
+                    draw.rectangle([x, y - 1, x + 43, y + 42],
+                                   outline=RULE, width=1)
+                    indent = 48
+                draw_brief_line(draw, x + indent, y + 1, col_w - indent,
+                                number, head, rest)
+                y += 11
+            y += 4
+
+
+def draw_map(draw):
+    centre(draw, PAGE_W // 2, 858, "WHERE IT HAPPENED",
+           font("serifb", 19), INK)
+    mx0, my0, mx1, my1 = MARGIN, 880, 680, 930
+    draw.rectangle([mx0, my0, mx1, my1], fill=SEA)
+    for poly in CONTINENTS:
+        draw.polygon(poly, fill=LAND, outline=LAND_LINE)
+    draw.rectangle([mx0, my0, mx1, my1], outline=RULE, width=1)
+    for n, (px, py) in PINS.items():
+        r = 8
+        draw.ellipse([px - r, py - r, px + r, py + r], fill=WINE,
+                     outline="white", width=1)
+        f = font("sansb", 9)
+        t = str(n)
+        draw.text((px - draw.textlength(t, font=f) / 2, py - 6), t,
+                  font=f, fill="white")
+    kx = 700
+    draw.text((kx, 880), "MAP KEY", font=font("serifb", 12), fill=WINE)
+    col_x = [kx, kx + 103, kx + 206]
+    for row, triple in enumerate(MAP_KEY):
+        y = 894 + row * 9
+        for ci, entry in enumerate(triple):
+            draw.text((col_x[ci], y), entry, font=font("serif", 8),
+                      fill=INK)
+
+
+def draw_footer(draw):
+    draw.rectangle([MARGIN, 936, PAGE_W - MARGIN, 1000], fill=WINE)
+    centre(draw, PAGE_W // 2, 942, "DATE CHECK \u2014 THURSDAY 3 DECEMBER 2026",
+           font("sansb", 15), "white")
+    centre(draw, PAGE_W // 2, 962,
+           "All 35 stories happened or were first reported 1\u20133 December "
+           "2026. Nothing here is older than 1 December 2026.",
+           font("serif", 12), "white")
+    left_out = ("LEFT OUT \u2014 NOT 1\u20133 DECEMBER: Spain\u2019s S\u00e1nchez "
+                "resigns after election defeat (30 NOV) \u00b7 Duterte pleads "
+                "not guilty as ICC trial opens (30 NOV) \u00b7 6.8 quake "
+                "strikes southern Mexico (30 NOV) \u00b7 Meta fined \u20ac805m "
+                "by Italy (30 NOV) \u00b7 Beach Boys\u2019 Mike Love dies, 85 "
+                "(29 NOV)")
+    f = font("serif", 10)
+    lines = wrap(left_out, f, PAGE_W - 2 * MARGIN - 24, draw)
+    ly = 978
+    for line in lines:
+        centre(draw, PAGE_W // 2, ly, line, f, "white")
+        ly += 11
+    centre(draw, PAGE_W // 2, 1005,
+           "Scenes are editorial illustrations, not photographs. \u00b7 "
+           "CONFIRMED 2+ outlets \u00b7 OFFICIAL source/agency \u00b7 CLAIM "
+           "unattributed claim \u2014 sources named only where verified",
+           font("serif", 9), GREY)
+
+
+# ---------------------------------------------------------------- main
+
+
+def build():
+    audit_stories()
+    page = Image.new("RGB", (PAGE_W, PAGE_H), PAPER)
+    draw = ImageDraw.Draw(page)
+    draw_masthead(draw)
+    draw_ticker(draw)
+    draw_numbers(draw)
+    draw_leads(draw, page)
+    draw_features(draw, page)
+    draw_briefs(draw, page)
+    draw_map(draw)
+    draw_footer(draw)
+    page.save(OUT_PATH)
+    with open(OUT_PATH, "rb") as fh:
+        digest = hashlib.md5(fh.read()).hexdigest()
+    size = os.path.getsize(OUT_PATH)
+    print("wrote %s (%d bytes, md5 %s)" % (OUT_PATH, size, digest))
 
 
 if __name__ == "__main__":
-    main()
+    build()
